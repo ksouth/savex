@@ -1,0 +1,58 @@
+Local test run
+==============
+
+STDOUT:
+TAP version 13
+# Subtest: extracts ID from x.com URL
+ok 1 - extracts ID from x.com URL
+  ---
+  duration_ms: 2.10787
+  type: 'test'
+  ...
+# Subtest: extracts ID from twitter.com URL
+ok 2 - extracts ID from twitter.com URL
+  ---
+  duration_ms: 4.314613
+  type: 'test'
+  ...
+# Subtest: accepts raw numeric status ID
+ok 3 - accepts raw numeric status ID
+  ---
+  duration_ms: 0.350024
+  type: 'test'
+  ...
+# Subtest: rejects unrelated domains
+ok 4 - rejects unrelated domains
+  ---
+  duration_ms: 1.016023
+  type: 'test'
+  ...
+# Subtest: normalises syndication response
+ok 5 - normalises syndication response
+  ---
+  duration_ms: 0.975325
+  type: 'test'
+  ...
+# Subtest: normalises FxTwitter response
+ok 6 - normalises FxTwitter response
+  ---
+  duration_ms: 0.487041
+  type: 'test'
+  ...
+# Subtest: formats archival text with source
+ok 7 - formats archival text with source
+  ---
+  duration_ms: 0.64314
+  type: 'test'
+  ...
+1..7
+# tests 7
+# suites 0
+# pass 7
+# fail 0
+# cancelled 0
+# skipped 0
+# todo 0
+# duration_ms 286.8134
+
+STDERR:
