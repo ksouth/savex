@@ -27,7 +27,7 @@ function text(data, status = 200) {
     status,
     headers: {
       ...CORS,
-      "Content-Type": "text/plain; charset=utf-8",
+      "Content-Type": "text/markdown; charset=utf-8",
       "Cache-Control": "no-store"
     }
   });
@@ -41,7 +41,7 @@ async function fetchFxTwitter(id, handle) {
   const r = await fetch(`https://api.fxtwitter.com/${path}`, {
     headers: {
       "Accept": "application/json",
-      "User-Agent": "savex/0.2 (+https://github.com/ksouth/savex)"
+      "User-Agent": "savex/0.3 (+https://github.com/ksouth/savex)"
     }
   });
 
@@ -72,19 +72,11 @@ async function fetchSyndication(id) {
 async function resolvePost(id, handle) {
   const errors = [];
 
-  // FxTwitter first because it exposes full X Article content; X's
-  // syndication endpoint often represents an Article as only a t.co link.
-  try {
-    return await fetchFxTwitter(id, handle);
-  } catch (err) {
-    errors.push(String(err?.message || err));
-  }
+  try { return await fetchFxTwitter(id, handle); }
+  catch (err) { errors.push(String(err?.message || err)); }
 
-  try {
-    return await fetchSyndication(id);
-  } catch (err) {
-    errors.push(String(err?.message || err));
-  }
+  try { return await fetchSyndication(id); }
+  catch (err) { errors.push(String(err?.message || err)); }
 
   throw new Error(`Could not retrieve post. ${errors.join(" | ")}`);
 }
@@ -94,26 +86,20 @@ export default {
     if (request.method === "OPTIONS") {
       return new Response(null, { status: 204, headers: CORS });
     }
-
-    if (request.method !== "GET") {
-      return json({ error: "method_not_allowed" }, 405);
-    }
+    if (request.method !== "GET") return json({ error: "method_not_allowed" }, 405);
 
     try {
       const url = new URL(request.url);
 
       if (url.pathname === "/health") {
-        return json({ ok: true, service: "savex", version: "0.2" });
+        return json({ ok: true, service: "savex", version: "0.3" });
       }
 
       const input = url.searchParams.get("url") || url.searchParams.get("id");
       const { id, handle } = parsePostInput(input);
       const post = await resolvePost(id, handle);
 
-      if (url.searchParams.get("format") === "json") {
-        return json(post);
-      }
-
+      if (url.searchParams.get("format") === "json") return json(post);
       return text(formatPost(post));
     } catch (err) {
       return json({
