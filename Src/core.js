@@ -1,11 +1,13 @@
-export function extractStatusId(input) {
+export function parsePostInput(input) {
   if (!input || typeof input !== "string") {
     throw new Error("Missing X/Twitter URL");
   }
 
   const value = input.trim();
 
-  if (/^\d+$/.test(value)) return value;
+  if (/^\d+$/.test(value)) {
+    return { id: value, handle: null };
+  }
 
   let url;
   try {
@@ -20,12 +22,16 @@ export function extractStatusId(input) {
     throw new Error("URL must be from x.com or twitter.com");
   }
 
-  const match = url.pathname.match(/\/status(?:es)?\/(\d+)/i);
+  const match = url.pathname.match(/^\/([^/]+)\/status(?:es)?\/(\d+)/i);
   if (!match) {
     throw new Error("Could not find a post ID in that URL");
   }
 
-  return match[1];
+  return { id: match[2], handle: match[1] };
+}
+
+export function extractStatusId(input) {
+  return parsePostInput(input).id;
 }
 
 export function canonicalUrl(id, handle) {
@@ -89,16 +95,148 @@ export function normaliseSyndication(raw, requestedId) {
     },
     text: cleanText(raw.text),
     created_at: raw.created_at || null,
+    article: null,
     quoted_post: quoteFromSyndication(raw),
     media: mediaFromSyndication(raw),
     source: "syndication"
   };
 }
 
+function applyEntityLinks(text, entityRanges, entityMap) {
+  if (!text || !Array.isArray(entityRanges) || !entityMap) return text || "";
+
+  // Work backwards so offsets remain valid.
+  const ranges = [...entityRanges].sort((a, b) => (b.offset || 0) - (a.offset || 0));
+
+  let out = text;
+  for (const r of ranges) {
+    const entity = entityMap[String(r.key)] ?? entityMap[r.key];
+    const data = entity?.data || {};
+    const url =
+      data.url ||
+      data.href ||
+      data.link ||
+      data.expanded_url ||
+      data?.link_data?.url;
+
+    if (!url || !Number.isInteger(r.offset) || !Number.isInteger(r.length)) continue;
+
+    const start = r.offset;
+    const end = start + r.length;
+    const label = out.slice(start, end);
+    if (!label) continue;
+
+    out = out.slice(0, start) + `${label} (${url})` + out.slice(end);
+  }
+  return out;
+}
+
+export function articleToText(article) {
+  if (!article || typeof article !== "object") return null;
+
+  const title = cleanText(article.title);
+  const preview = cleanText(article.preview_text || article.previewText);
+
+  const content = article.content || article.content_state || article.contentState || {};
+  const blocks =
+    Array.isArray(content.blocks) ? content.blocks :
+    Array.isArray(article.blocks) ? article.blocks :
+    [];
+
+  const entityMap = content.entityMap || content.entity_map || article.entityMap || article.entity_map || {};
+
+  const lines = [];
+  if (title) lines.push(title);
+
+  for (const block of blocks) {
+    if (!block || typeof block !== "object") continue;
+    let t = cleanText(applyEntityLinks(String(block.text || ""), block.entityRanges, entityMap));
+    const type = block.type || "unstyled";
+
+    // Atomic blocks are usually images/embeds and often have no visible text.
+    if (!t && type === "atomic") continue;
+    if (!t) {
+      if (lines.length && lines[lines.length - 1] !== "") lines.push("");
+      continue;
+    }
+
+    if (type === "unordered-list-item") t = `• ${t}`;
+    else if (type === "ordered-list-item") t = `${Number(block.depth || 0) + 1}. ${t}`;
+
+    lines.push(t);
+  }
+
+  // Some FxTwitter versions expose ready-made article text.
+  const readyText = cleanText(
+    article.plain_text ||
+    article.plainText ||
+    article.text
+  );
+
+  let body = lines.join("\n").replace(/\n{3,}/g, "\n\n").trim();
+
+  if ((!body || body === title) && readyText) {
+    body = title && !readyText.startsWith(title)
+      ? `${title}\n\n${readyText}`
+      : readyText;
+  }
+
+  if ((!body || body === title) && preview && preview !== title) {
+    body = title ? `${title}\n\n${preview}` : preview;
+  }
+
+  return body || null;
+}
+
+function fxMedia(s) {
+  const mediaItems =
+    Array.isArray(s?.media?.all) ? s.media.all :
+    Array.isArray(s?.media) ? s.media :
+    Array.isArray(s?.media?.photos) ? s.media.photos :
+    [];
+
+  return mediaItems.map(m => ({
+    type: m.type || null,
+    url: m.url || m.thumbnail_url || m.media_url_https || null,
+    alt_text: m.alt_text || m.altText || null
+  })).filter(x => x.url);
+}
+
+function fxQuote(s) {
+  const q = s?.quote || s?.quoted_tweet || s?.quotedTweet;
+  if (!q || !q.text) return null;
+
+  const handle = normaliseHandle(
+    q?.author?.screen_name ||
+    q?.author?.username ||
+    q?.author?.handle
+  );
+
+  return {
+    id: q.id ? String(q.id) : null,
+    url: q.url || (q.id ? canonicalUrl(String(q.id), handle) : null),
+    author: {
+      name: q?.author?.name || q?.author?.display_name || null,
+      handle
+    },
+    text: cleanText(q.text),
+    created_at: q.created_at || q.created || null
+  };
+}
+
 export function normaliseFxTwitter(raw, requestedId) {
-  const s = raw?.status;
-  if (!s || typeof s !== "object" || !s.text) {
+  // FxTwitter has used both `tweet` and `status` as the payload key.
+  const s = raw?.tweet || raw?.status;
+  if (!s || typeof s !== "object") {
     throw new Error("FxTwitter returned no usable post");
+  }
+
+  const article = s.article || raw?.article || null;
+  const articleText = articleToText(article);
+  const tweetText = cleanText(s.text);
+
+  if (!tweetText && !articleText) {
+    throw new Error("FxTwitter returned no post text or article");
   }
 
   const handle = normaliseHandle(
@@ -107,38 +245,24 @@ export function normaliseFxTwitter(raw, requestedId) {
     s?.author?.handle
   );
 
-  const quote = s.quote && s.quote.text ? {
-    id: s.quote.id || null,
-    url: s.quote.url || (s.quote.id ? canonicalUrl(s.quote.id, s.quote?.author?.screen_name || s.quote?.author?.username) : null),
-    author: {
-      name: s.quote?.author?.name || s.quote?.author?.display_name || null,
-      handle: normaliseHandle(s.quote?.author?.screen_name || s.quote?.author?.username || s.quote?.author?.handle)
-    },
-    text: cleanText(s.quote.text),
-    created_at: s.quote.created_at || null
-  } : null;
-
-  const mediaItems = Array.isArray(s.media?.all)
-    ? s.media.all
-    : Array.isArray(s.media)
-      ? s.media
-      : [];
+  const id = String(s.id || requestedId);
 
   return {
-    id: String(s.id || requestedId),
-    url: s.url || canonicalUrl(String(s.id || requestedId), handle),
+    id,
+    url: s.url || canonicalUrl(id, handle),
     author: {
       name: s?.author?.name || s?.author?.display_name || null,
       handle
     },
-    text: cleanText(s.text),
-    created_at: s.created_at || null,
-    quoted_post: quote,
-    media: mediaItems.map(m => ({
-      type: m.type || null,
-      url: m.url || m.thumbnail_url || null,
-      alt_text: m.alt_text || null
-    })).filter(x => x.url),
+    text: tweetText,
+    created_at: s.created_at || s.created || null,
+    article: articleText ? {
+      title: cleanText(article?.title) || null,
+      text: articleText,
+      url: article?.url || article?.canonical_url || article?.canonicalUrl || null
+    } : null,
+    quoted_post: fxQuote(s),
+    media: fxMedia(s),
     source: "fxtwitter"
   };
 }
@@ -153,7 +277,19 @@ export function formatPost(post) {
   if (post.created_at) out.push(post.created_at);
   if (out.length) out.push("");
 
-  out.push(post.text || "");
+  if (post.article?.text) {
+    out.push(post.article.text);
+  } else {
+    out.push(post.text || "");
+  }
+
+  // If an article exists and the tweet has meaningful commentary in addition
+  // to a short-link wrapper, preserve that commentary too.
+  if (post.article?.text && post.text && !/^https?:\/\/t\.co\/\S+$/i.test(post.text.trim())) {
+    out.push("");
+    out.push("Post text:");
+    out.push(post.text);
+  }
 
   if (post.quoted_post) {
     const q = post.quoted_post;
@@ -176,6 +312,9 @@ export function formatPost(post) {
 
   out.push("");
   out.push(`Source: ${post.url}`);
+  if (post.article?.url && post.article.url !== post.url) {
+    out.push(`Article: ${post.article.url}`);
+  }
 
   return out.join("\n").trim();
 }

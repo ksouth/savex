@@ -1,5 +1,5 @@
 import {
-  extractStatusId,
+  parsePostInput,
   normaliseSyndication,
   normaliseFxTwitter,
   formatPost
@@ -33,9 +33,29 @@ function text(data, status = 200) {
   });
 }
 
+async function fetchFxTwitter(id, handle) {
+  const path = handle
+    ? `${encodeURIComponent(handle)}/status/${encodeURIComponent(id)}`
+    : `status/${encodeURIComponent(id)}`;
+
+  const r = await fetch(`https://api.fxtwitter.com/${path}`, {
+    headers: {
+      "Accept": "application/json",
+      "User-Agent": "savex/0.2 (+https://github.com/ksouth/savex)"
+    }
+  });
+
+  if (!r.ok) throw new Error(`FxTwitter HTTP ${r.status}`);
+  return normaliseFxTwitter(await r.json(), id);
+}
+
 async function fetchSyndication(id) {
+  const token = ((Number(id) / 1e15) * Math.PI)
+    .toString(36)
+    .replace(/(0+|\.)/g, "");
+
   const upstream =
-    `https://cdn.syndication.twimg.com/tweet-result?id=${encodeURIComponent(id)}&token=0&lang=en`;
+    `https://cdn.syndication.twimg.com/tweet-result?id=${encodeURIComponent(id)}&token=${encodeURIComponent(token)}&lang=en`;
 
   const r = await fetch(upstream, {
     headers: {
@@ -49,26 +69,19 @@ async function fetchSyndication(id) {
   return normaliseSyndication(await r.json(), id);
 }
 
-async function fetchFxTwitter(id) {
-  const r = await fetch(`https://api.fxtwitter.com/status/${encodeURIComponent(id)}`, {
-    headers: { "Accept": "application/json" }
-  });
-
-  if (!r.ok) throw new Error(`FxTwitter HTTP ${r.status}`);
-  return normaliseFxTwitter(await r.json(), id);
-}
-
-async function resolvePost(id) {
+async function resolvePost(id, handle) {
   const errors = [];
 
+  // FxTwitter first because it exposes full X Article content; X's
+  // syndication endpoint often represents an Article as only a t.co link.
   try {
-    return await fetchSyndication(id);
+    return await fetchFxTwitter(id, handle);
   } catch (err) {
     errors.push(String(err?.message || err));
   }
 
   try {
-    return await fetchFxTwitter(id);
+    return await fetchSyndication(id);
   } catch (err) {
     errors.push(String(err?.message || err));
   }
@@ -90,12 +103,12 @@ export default {
       const url = new URL(request.url);
 
       if (url.pathname === "/health") {
-        return json({ ok: true, service: "savex" });
+        return json({ ok: true, service: "savex", version: "0.2" });
       }
 
       const input = url.searchParams.get("url") || url.searchParams.get("id");
-      const id = extractStatusId(input);
-      const post = await resolvePost(id);
+      const { id, handle } = parsePostInput(input);
+      const post = await resolvePost(id, handle);
 
       if (url.searchParams.get("format") === "json") {
         return json(post);
