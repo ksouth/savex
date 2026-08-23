@@ -39,7 +39,7 @@ async function fetchJson(url) {
   const r = await fetch(url, {
     headers: {
       "Accept": "application/json",
-      "User-Agent": "savex/0.4 (+https://github.com/ksouth/savex)"
+      "User-Agent": "savex/0.5 (+https://github.com/ksouth/savex)"
     }
   });
   if (!r.ok) throw new Error(`${url} -> HTTP ${r.status}`);
@@ -91,7 +91,7 @@ export default {
       const url = new URL(request.url);
 
       if (url.pathname === "/health") {
-        return responseJson({ ok: true, service: "savex", version: "0.4" });
+        return responseJson({ ok: true, service: "savex", version: "0.5" });
       }
 
       const input = url.searchParams.get("url") || url.searchParams.get("id");

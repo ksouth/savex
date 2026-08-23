@@ -94,6 +94,17 @@ export function applyFacets(text, facets = []) {
 }
 
 function entityFromMap(entityMap, key) {
+  if (!entityMap) return null;
+
+  // FxTwitter's live X Article payload currently exposes entityMap as:
+  // [{ key: "0", value: { type: "LINK", data: { url: "..." } } }, ...]
+  if (Array.isArray(entityMap)) {
+    const found = entityMap.find(entry => String(entry?.key) === String(key));
+    return found?.value ?? found ?? null;
+  }
+
+  // Older / standard Draft.js shape:
+  // { "0": { type: "LINK", data: { url: "..." } }, ... }
   return entityMap?.[String(key)] ?? entityMap?.[key] ?? null;
 }
 
