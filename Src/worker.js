@@ -1,7 +1,9 @@
+
 import {
   parsePostInput,
-  normaliseSyndication,
-  normaliseFxTwitter,
+  normaliseV1,
+  normaliseV2,
+  mergePost,
   formatPost
 } from "./core.js";
 
@@ -11,7 +13,7 @@ const CORS = {
   "Access-Control-Allow-Headers": "Content-Type"
 };
 
-function json(data, status = 200) {
+function responseJson(data, status = 200) {
   return new Response(JSON.stringify(data, null, 2), {
     status,
     headers: {
@@ -22,7 +24,7 @@ function json(data, status = 200) {
   });
 }
 
-function text(data, status = 200) {
+function responseText(data, status = 200) {
   return new Response(data, {
     status,
     headers: {
@@ -33,76 +35,78 @@ function text(data, status = 200) {
   });
 }
 
-async function fetchFxTwitter(id, handle) {
+async function fetchJson(url) {
+  const r = await fetch(url, {
+    headers: {
+      "Accept": "application/json",
+      "User-Agent": "savex/0.4 (+https://github.com/ksouth/savex)"
+    }
+  });
+  if (!r.ok) throw new Error(`${url} -> HTTP ${r.status}`);
+  return r.json();
+}
+
+async function fetchV1(id, handle) {
   const path = handle
     ? `${encodeURIComponent(handle)}/status/${encodeURIComponent(id)}`
     : `status/${encodeURIComponent(id)}`;
-
-  const r = await fetch(`https://api.fxtwitter.com/${path}`, {
-    headers: {
-      "Accept": "application/json",
-      "User-Agent": "savex/0.3 (+https://github.com/ksouth/savex)"
-    }
-  });
-
-  if (!r.ok) throw new Error(`FxTwitter HTTP ${r.status}`);
-  return normaliseFxTwitter(await r.json(), id);
+  return fetchJson(`https://api.fxtwitter.com/${path}`);
 }
 
-async function fetchSyndication(id) {
-  const token = ((Number(id) / 1e15) * Math.PI)
-    .toString(36)
-    .replace(/(0+|\.)/g, "");
-
-  const upstream =
-    `https://cdn.syndication.twimg.com/tweet-result?id=${encodeURIComponent(id)}&token=${encodeURIComponent(token)}&lang=en`;
-
-  const r = await fetch(upstream, {
-    headers: {
-      "Accept": "application/json",
-      "User-Agent": "Mozilla/5.0",
-      "Referer": "https://platform.twitter.com/"
-    }
-  });
-
-  if (!r.ok) throw new Error(`Syndication HTTP ${r.status}`);
-  return normaliseSyndication(await r.json(), id);
+async function fetchV2(id) {
+  return fetchJson(`https://api.fxtwitter.com/2/status/${encodeURIComponent(id)}`);
 }
 
 async function resolvePost(id, handle) {
+  const [v1r, v2r] = await Promise.allSettled([fetchV1(id, handle), fetchV2(id)]);
+
+  let v1 = null, v2 = null;
   const errors = [];
 
-  try { return await fetchFxTwitter(id, handle); }
-  catch (err) { errors.push(String(err?.message || err)); }
+  if (v1r.status === "fulfilled") {
+    try { v1 = normaliseV1(v1r.value, id); } catch (e) { errors.push(String(e.message || e)); }
+  } else errors.push(String(v1r.reason?.message || v1r.reason));
 
-  try { return await fetchSyndication(id); }
-  catch (err) { errors.push(String(err?.message || err)); }
+  if (v2r.status === "fulfilled") {
+    try { v2 = normaliseV2(v2r.value, id); } catch (e) { errors.push(String(e.message || e)); }
+  } else errors.push(String(v2r.reason?.message || v2r.reason));
 
-  throw new Error(`Could not retrieve post. ${errors.join(" | ")}`);
+  if (!v1 && !v2) throw new Error(`Could not retrieve post. ${errors.join(" | ")}`);
+
+  return {
+    post: mergePost(v1, v2),
+    raw: {
+      v1: v1r.status === "fulfilled" ? v1r.value : { error: String(v1r.reason) },
+      v2: v2r.status === "fulfilled" ? v2r.value : { error: String(v2r.reason) }
+    }
+  };
 }
 
 export default {
   async fetch(request) {
-    if (request.method === "OPTIONS") {
-      return new Response(null, { status: 204, headers: CORS });
-    }
-    if (request.method !== "GET") return json({ error: "method_not_allowed" }, 405);
+    if (request.method === "OPTIONS") return new Response(null, { status: 204, headers: CORS });
+    if (request.method !== "GET") return responseJson({ error: "method_not_allowed" }, 405);
 
     try {
       const url = new URL(request.url);
 
       if (url.pathname === "/health") {
-        return json({ ok: true, service: "savex", version: "0.3" });
+        return responseJson({ ok: true, service: "savex", version: "0.4" });
       }
 
       const input = url.searchParams.get("url") || url.searchParams.get("id");
       const { id, handle } = parsePostInput(input);
-      const post = await resolvePost(id, handle);
+      const resolved = await resolvePost(id, handle);
 
-      if (url.searchParams.get("format") === "json") return json(post);
-      return text(formatPost(post));
+      if (url.searchParams.get("debug") === "1") {
+        return responseJson(resolved.raw);
+      }
+      if (url.searchParams.get("format") === "json") {
+        return responseJson(resolved.post);
+      }
+      return responseText(formatPost(resolved.post));
     } catch (err) {
-      return json({
+      return responseJson({
         error: "savex_error",
         message: String(err?.message || err)
       }, 400);
