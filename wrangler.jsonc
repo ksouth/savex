@@ -1,0 +1,5 @@
+{
+  "name": "savex",
+  "main": "Src/worker.js",
+  "compatibility_date": "2026-08-23"
+}
